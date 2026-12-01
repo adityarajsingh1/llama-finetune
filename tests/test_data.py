@@ -2,7 +2,7 @@ import pytest
 from conftest import ROOT
 
 from llama_finetune.config import load_config
-from llama_finetune.data import IGNORE_INDEX, build_splits, prepare, tokenize
+from llama_finetune.data import IGNORE_INDEX, build_splits, main, prepare, preview, tokenize
 from llama_finetune.records import Example, load_examples
 
 CHAT = [
@@ -95,3 +95,22 @@ def test_build_splits(tokenizer, monkeypatch):
 
     with pytest.raises(ValueError, match="no training examples left"):
         build_splits(load_config("configs/default.yaml", ["max_length=8"]), tokenizer)
+
+
+def test_preview_marks_the_learned_parts(tokenizer):
+    row = tokenize(tokenizer, CHAT[:3], max_length=512)
+    text = preview(tokenizer, row)
+    assert text.endswith("<|end_header_id|>\n\n«Seven is prime.<|eot_id|>»")
+    assert text.count("«") == 1
+    assert "\033[32mSeven is prime.<|eot_id|>\033[0m" in preview(tokenizer, row, color=True)
+
+
+def test_command_line(tokenizer, tmp_path, monkeypatch, capsys):
+    tokenizer.save_pretrained(tmp_path / "tok")
+    monkeypatch.chdir(ROOT)
+    assert main(["--config", "configs/default.yaml", "--tokenizer", str(tmp_path / "tok"), "-n", "1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("train: 22/22 examples")
+    assert "eval:  2/2 examples" in out
+    assert "--- training example 1 (" in out and "«" in out
+    assert "training example 2" not in out

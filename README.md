@@ -6,7 +6,7 @@ I wanted something smaller than the big training frameworks: a handful of files 
 
 ## Status
 
-Just started. So far there's the training config and the data loading. The config is a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
+Training isn't there yet. So far there's the training config, data loading, and the data preparation that turns conversations into training rows. The config is a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
 
 ```python
 from llama_finetune.config import load_config
@@ -35,7 +35,37 @@ python -m llama_finetune.records data/sample.jsonl
 
 Every problem in the file is listed with its line number, so a large file can be fixed in one go. The eval split is a fixed-seed shuffle (`eval_size` and `seed` in the config), so the same data and seed always hold out the same examples.
 
-Formatting with the model's chat template, training, merging and evaluation come next, in that order. I haven't trained anything with it yet, so there are no results here, and there won't be until I've run it myself.
+## What the model is trained on
+
+Each example is rendered with the model's own chat template (the special tokens that mark who's speaking), because fine-tuning on a different format teaches the model a format nobody will send it. Base models without a template get Llama 3's.
+
+Only the assistant's replies are learned. The system prompt and the user's messages are part of the input, but their tokens get the label -100, so the loss ignores them ("prompt masking"). The end-of-turn token after each reply is learned too, so the model learns when to stop. Examples longer than `max_length` are cut at the end; if that leaves no reply, the example is dropped and listed, so a `max_length` that's too short shows up straight away.
+
+To see exactly what will be trained on:
+
+```bash
+python -m llama_finetune.data --config configs/default.yaml
+```
+
+It loads the tokenizer for `model_name` (Llama models need `huggingface-cli login` and access approved on the hub; `--tokenizer` takes a local folder instead), splits and tokenizes the data, and prints each example with the learned part marked:
+
+```
+train: 22/22 examples, 2120 tokens, 1108 trained on (52%)
+eval:  2/2 examples, 198 tokens, 82 trained on (41%)
+
+--- training example 2 (88 tokens; the «marked» part is learned) ---
+<|begin_of_text|><|start_header_id|>user<|end_header_id|>
+
+Write a SQL query that counts the orders per customer in a table called orders with a customer_id column.<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+
+«SELECT customer_id, COUNT(*) AS order_count
+FROM orders
+GROUP BY customer_id;<|eot_id|>»
+```
+
+That output is from the small tokenizer the tests build from the sample data, so the token counts are lower than Llama's would be; the text and the marked parts are the same. The split happens before `max_train_samples` is applied, so training on fewer examples never changes the eval set.
+
+Training, merging and evaluation come next, in that order. I haven't trained anything with it yet, so there are no results here, and there won't be until I've run it myself.
 
 ## Development
 

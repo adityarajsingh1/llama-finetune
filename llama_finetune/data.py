@@ -147,3 +147,64 @@ def build_splits(cfg: Config, tokenizer: ChatTokenizer) -> Splits:
     if not train:
         raise ValueError(f"no training examples left after tokenizing: {train_report.summary()}")
     return Splits(train=train, eval=held_out, train_report=train_report, eval_report=eval_report)
+
+
+# --- previewing what the model will learn ---------------------------------------------------------
+
+
+def preview(tokenizer: Any, row: Row, color: bool = False) -> str:
+    """The row's text with the learned parts marked: «like this», or in green with `color`."""
+    start, end = ("\033[32m", "\033[0m") if color else ("«", "»")
+    out: list[str] = []
+    run: list[int] = []
+    learned = False
+    for token, label in [*zip(row.input_ids, row.labels, strict=True), (None, None)]:
+        is_learned = label is not None and label != IGNORE_INDEX
+        if token is None or is_learned != learned:
+            if run:
+                text = tokenizer.decode(run)
+                out.append(f"{start}{text}{end}" if learned else text)
+            run, learned = [], is_learned
+        if token is not None:
+            run.append(token)
+    return "".join(out)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    from llama_finetune.chat_format import ensure_chat_template
+    from llama_finetune.config import load_config
+
+    parser = argparse.ArgumentParser(
+        prog="python -m llama_finetune.data",
+        description="Tokenize the training data and show what the model will be trained on.",
+    )
+    parser.add_argument("--config", help="YAML config (default: the built-in defaults)")
+    parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="config overrides")
+    parser.add_argument("--tokenizer", help="tokenizer folder or hub id (default: the config's model_name)")
+    parser.add_argument("-n", "--show", type=int, default=2, help="training examples to print (default 2)")
+    args = parser.parse_args(argv)
+
+    from transformers import AutoTokenizer
+
+    cfg = load_config(args.config, args.set)
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer or cfg.model_name)
+    if ensure_chat_template(tokenizer):
+        print("note: the tokenizer has no chat template, so the Llama 3 one is used\n")
+    splits = build_splits(cfg, tokenizer)
+    print(f"train: {splits.train_report.summary()}")
+    print(f"eval:  {splits.eval_report.summary()}")
+    for source in splits.train_report.dropped + splits.eval_report.dropped:
+        print(f"  dropped {source}")
+    color = sys.stdout.isatty()
+    for i, row in enumerate(splits.train[: args.show], start=1):
+        marked = "green" if color else "«marked»"
+        print(f"\n--- training example {i} ({len(row.input_ids)} tokens; the {marked} part is learned) ---")
+        print(preview(tokenizer, row, color=color))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
