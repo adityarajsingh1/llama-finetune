@@ -61,8 +61,14 @@ class Config:
     per_device_train_batch_size: int = 4
     per_device_eval_batch_size: int = 4
     gradient_accumulation_steps: int = 4
+    # examples per optimizer step. When set, gradient_accumulation_steps is worked out from it,
+    # so lowering per_device_train_batch_size to save memory doesn't change the training itself
+    batch_size: int | None = None
     learning_rate: float = 2e-4
     lr_scheduler_type: str = "cosine"
+    # any optimizer name the transformers Trainer knows; with QLoRA on a GPU, "paged_adamw_8bit"
+    # saves more memory by keeping the optimizer state in 8-bit
+    optim: str = "adamw_torch"
     # a fraction of the total steps when below 1, otherwise a number of steps
     warmup: float = 0.03
     weight_decay: float = 0.0
@@ -73,6 +79,14 @@ class Config:
     gradient_checkpointing: bool = True
 
     def __post_init__(self) -> None:
+        if self.batch_size is not None:
+            per_device = self.per_device_train_batch_size
+            if per_device < 1 or self.batch_size < 1 or self.batch_size % per_device:
+                raise ConfigError(
+                    f"batch_size ({self.batch_size}) should be a multiple of "
+                    f"per_device_train_batch_size ({per_device})"
+                )
+            self.gradient_accumulation_steps = self.batch_size // per_device
         self.validate()
 
     @property

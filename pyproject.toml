@@ -27,6 +27,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+# 4-bit loading for QLoRA; needs a CUDA GPU
+qlora = ["bitsandbytes>=0.45"]
 dev = ["pytest>=8", "ruff>=0.15", "mypy>=1.10", "pre-commit>=3.5", "types-PyYAML"]
 
 [project.urls]

@@ -22,7 +22,7 @@ def test_texts_from_jsonl_reads_both_formats(tmp_path):
 
 def test_tiny_llama_loads_and_runs(tiny_llama):
     tok = load_tokenizer(str(tiny_llama))
-    model = load_base_model(str(tiny_llama))
+    model = load_base_model(str(tiny_llama), load_in_4bit=True)  # no GPU here, so full precision
     assert model.config.model_type == "llama"
     assert sum(p.numel() for p in model.parameters()) < 200_000
     assert tok.chat_template == LLAMA3_CHAT_TEMPLATE

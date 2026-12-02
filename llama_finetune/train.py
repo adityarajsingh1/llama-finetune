@@ -4,6 +4,10 @@ LoRA fine-tuning.
     python -m llama_finetune.train --config configs/default.yaml
     python -m llama_finetune.train --config configs/default.yaml --set max_steps=50 lora_r=8
 
+QLoRA: with `load_in_4bit: true` and a CUDA GPU, the frozen base model is stored in 4-bit (NF4),
+which cuts its memory roughly fourfold, and only the LoRA layers train in 16-bit. Without a GPU
+the same config trains plain LoRA in float32.
+
 LoRA freezes the base model and trains small low-rank matrices next to the attention and MLP
 projections (`lora_target_modules`). That's a fraction of a percent of the parameters, so it fits
 in far less memory than full fine-tuning, and the result is an adapter of a few megabytes that
@@ -30,7 +34,7 @@ from typing import Any
 
 from llama_finetune.config import Config, load_config
 from llama_finetune.data import IGNORE_INDEX, Row, Splits, build_splits
-from llama_finetune.modeling import load_base_model, load_tokenizer
+from llama_finetune.modeling import load_base_model, load_tokenizer, prepare_for_training
 
 
 class RowDataset:
@@ -85,6 +89,7 @@ def training_arguments(cfg: Config, has_eval: bool) -> Any:
         gradient_accumulation_steps=cfg.gradient_accumulation_steps,
         learning_rate=cfg.learning_rate,
         lr_scheduler_type=cfg.lr_scheduler_type,
+        optim=cfg.optim,
         # below 1 it's a fraction of the total steps, which is what the config means too
         warmup_steps=cfg.warmup if cfg.warmup < 1 else int(cfg.warmup),
         weight_decay=cfg.weight_decay,
@@ -120,7 +125,7 @@ class Result:
 
 def train(cfg: Config, splits: Splits | None = None, tokenizer: Any = None) -> Result:
     from peft import get_peft_model
-    from transformers import DataCollatorForSeq2Seq, Trainer
+    from transformers import DataCollatorForSeq2Seq, Trainer, set_seed
 
     tokenizer = tokenizer if tokenizer is not None else load_tokenizer(cfg.model_name)
     splits = splits if splits is not None else build_splits(cfg, tokenizer)
@@ -131,11 +136,13 @@ def train(cfg: Config, splits: Splits | None = None, tokenizer: Any = None) -> R
         f"({cfg.per_device_train_batch_size} per batch x {cfg.gradient_accumulation_steps} accumulated)"
     )
 
-    model = load_base_model(cfg.model_name)
-    if cfg.gradient_checkpointing:
-        # the base weights are frozen, so without this no gradient reaches the LoRA layers
-        # through the checkpointed blocks
-        model.enable_input_require_grads()
+    model = prepare_for_training(
+        load_base_model(cfg.model_name, cfg.load_in_4bit), cfg.gradient_checkpointing
+    )
+    if getattr(model, "is_loaded_in_4bit", False):
+        print("QLoRA: base model loaded in 4-bit")
+    # LoRA's A matrices start random; seeding here makes the same config give the same adapter
+    set_seed(cfg.seed)
     model = get_peft_model(model, lora_config(cfg))
     trainable, total = model.get_nb_trainable_parameters()
     print(f"trainable parameters: {trainable:,} of {total:,} ({trainable / total:.2%})")
