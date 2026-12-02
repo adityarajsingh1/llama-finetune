@@ -6,7 +6,9 @@ I wanted something smaller than the big training frameworks: a handful of files 
 
 ## Status
 
-Training isn't there yet. So far there's the training config, data loading, and the data preparation that turns conversations into training rows. The config is a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
+Training works, merging and evaluation don't exist yet. I haven't trained a real model with it, so there are no results here, and there won't be until I've run it myself on a GPU.
+
+Everything is driven by one config. It's a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
 
 ```python
 from llama_finetune.config import load_config
@@ -65,7 +67,56 @@ GROUP BY customer_id;<|eot_id|>»
 
 That output is from the small tokenizer the tests build from the sample data, so the token counts are lower than Llama's would be; the text and the marked parts are the same. The split happens before `max_train_samples` is applied, so training on fewer examples never changes the eval set.
 
-Training, merging and evaluation come next, in that order. I haven't trained anything with it yet, so there are no results here, and there won't be until I've run it myself.
+## Training
+
+```bash
+pip install -e .
+huggingface-cli login     # Llama weights need an account with access approved on the hub
+python -m llama_finetune.train --config configs/default.yaml
+```
+
+This trains a LoRA adapter: the base model stays frozen, and small low-rank matrices next to the attention and MLP projections (`lora_target_modules`) are trained instead. With the default `lora_r: 16` on all seven projections, that's around 1% of a 1B model's parameters. The output in `output_dir` is:
+
+- `adapter/`: the LoRA weights (tens of megabytes, not gigabytes) and the tokenizer, loadable with peft
+- `train_config.yaml`: the full config the run used, defaults included, so it can be repeated exactly
+- `metrics.json`: train and eval loss, steps, examples and runtime
+- `checkpoint-*/`: intermediate checkpoints, the last `save_total_limit` of them
+
+The same config always gives the same split, the same LoRA initialisation and the same data order.
+
+### QLoRA
+
+With `load_in_4bit: true` (the default) and a CUDA GPU, the base model is loaded in 4-bit NF4 with double quantization, as in the QLoRA paper, which takes its weights from about 2 bytes per parameter down to about half a byte. The LoRA layers still train in 16-bit (bfloat16 where the GPU supports it). It needs bitsandbytes:
+
+```bash
+pip install -e ".[qlora]"
+```
+
+Without a CUDA GPU, the same config loads the model in float32 and trains plain LoRA, and says so. `optim: paged_adamw_8bit` saves more memory on a GPU by keeping the optimizer state in 8-bit.
+
+### Batch size and gradient accumulation
+
+The model is updated once every `per_device_train_batch_size × gradient_accumulation_steps` examples. When memory is tight, lower the per-device batch and raise the accumulation to keep the same training. Or set `batch_size` (examples per update) and the accumulation is worked out for you:
+
+```bash
+python -m llama_finetune.train --config configs/default.yaml --set batch_size=16 per_device_train_batch_size=2
+# 8 batches of 2 are accumulated per update
+```
+
+Accumulating 2 batches of 2 gives the same update as one batch of 4: the loss is averaged over all the learned tokens in the update, not batch by batch. A test checks exactly that, comparing the adapter weights after one step each way.
+
+### Trying it without a GPU or a download
+
+`llama_finetune.tiny` builds a tiny, randomly initialised model with Llama's architecture and a tokenizer with Llama 3's special tokens. It's what the tests use, and it lets you run the whole pipeline on a laptop CPU in a few seconds:
+
+```bash
+python -m llama_finetune.tiny outputs/tiny-llama
+python -m llama_finetune.train --config configs/default.yaml --set model_name=outputs/tiny-llama max_steps=20
+```
+
+The tiny model starts from random weights, so whatever it learns from 22 examples is meaningless. It only shows that the data, masking, LoRA and saving all work together.
+
+Merging the adapter into the model, generation and evaluation come next.
 
 ## Development
 
@@ -76,7 +127,7 @@ pre-commit install     # optional
 pytest
 ```
 
-CI runs ruff, mypy (strict) and the tests on every push and pull request.
+CI runs ruff, mypy (strict) and the tests on every push and pull request. The tests train the tiny model on CPU, so they need no GPU, no downloads and no Hugging Face account.
 
 ## License
 

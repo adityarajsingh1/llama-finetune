@@ -47,3 +47,11 @@ def test_command_line(tmp_path, capsys):
     assert main([str(tmp_path / "m")]) == 0
     assert (tmp_path / "m" / "config.json").exists() and (tmp_path / "m" / "tokenizer.json").exists()
     assert main([]) == 2
+
+
+def test_tokenizer_builds_without_the_sample_data(monkeypatch, tmp_path):
+    import llama_finetune.tiny as tiny
+
+    monkeypatch.setattr(tiny, "SAMPLE_DATA", tmp_path / "missing.jsonl")
+    tok = tiny.build_tokenizer()
+    assert tok.decode(tok("hash table", add_special_tokens=False)["input_ids"]) == "hash table"

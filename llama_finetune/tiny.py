@@ -26,6 +26,14 @@ from llama_finetune.chat_format import LLAMA3_CHAT_TEMPLATE, LLAMA3_SPECIAL_TOKE
 PAD_TOKEN = "<|finetune_right_pad_id|>"  # the token Llama 3.1+ reserves for padding
 SPECIAL_TOKENS = [*LLAMA3_SPECIAL_TOKENS, "<|end_of_text|>", PAD_TOKEN]
 SAMPLE_DATA = Path(__file__).parent.parent / "data" / "sample.jsonl"
+FALLBACK_TEXTS = [
+    "system",
+    "user",
+    "assistant",
+    "Give three tips for staying focused while studying.",
+    "Explain what a hash table is in one or two sentences.",
+    "Write a Python function that returns the n-th Fibonacci number.",
+]
 
 
 def texts_from_jsonl(path: str | Path) -> list[str]:
@@ -69,7 +77,10 @@ def build_tokenizer(
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         show_progress=False,
     )
-    tok.train_from_iterator(list(texts) if texts is not None else texts_from_jsonl(SAMPLE_DATA), trainer)
+    if texts is None:
+        # the sample data isn't there when the package is installed from a wheel
+        texts = texts_from_jsonl(SAMPLE_DATA) if SAMPLE_DATA.exists() else FALLBACK_TEXTS
+    tok.train_from_iterator(list(texts), trainer)
     hf = PreTrainedTokenizerFast(  # type: ignore[no-untyped-call]
         tokenizer_object=tok,
         bos_token="<|begin_of_text|>",
