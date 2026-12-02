@@ -99,6 +99,9 @@ def build_tiny_llama(out_dir: str | Path, tokenizer: Any = None, seed: int = 0) 
         bos_token_id=tokenizer.bos_token_id,
         eos_token_id=tokenizer.eos_token_id,
         tie_word_embeddings=False,
+        # the default (0.02) leaves a model this small stuck at near-uniform predictions that
+        # LoRA can barely move; wider weights give training something to visibly change
+        initializer_range=0.1,
     )
     torch.manual_seed(seed)
     model = LlamaForCausalLM(config)
