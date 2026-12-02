@@ -1,7 +1,7 @@
 import pytest
-from conftest import build_tokenizer
 
 from llama_finetune.chat_format import LLAMA3_CHAT_TEMPLATE, TemplateError, ensure_chat_template, render
+from llama_finetune.tiny import build_tokenizer
 
 CHAT = [
     {"role": "system", "content": "Be brief."},
