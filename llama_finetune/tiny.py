@@ -115,7 +115,8 @@ def build_tiny_llama(out_dir: str | Path, tokenizer: Any = None, seed: int = 0) 
         initializer_range=0.1,
     )
     torch.manual_seed(seed)
-    model = LlamaForCausalLM(config)
+    # transformers versions differ on whether this is typed
+    model = LlamaForCausalLM(config)  # type: ignore[no-untyped-call,unused-ignore]
     out = Path(out_dir)
     model.save_pretrained(out)
     tokenizer.save_pretrained(out)
