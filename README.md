@@ -6,7 +6,7 @@ I wanted something smaller than the big training frameworks: a handful of files 
 
 ## Status
 
-Training works, merging and evaluation don't exist yet. I haven't trained a real model with it, so there are no results here, and there won't be until I've run it myself on a GPU.
+Training, merging and generation work; evaluation doesn't exist yet. I haven't trained a real model with it, so there are no results here, and there won't be until I've run it myself on a GPU.
 
 Everything is driven by one config. It's a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
 
@@ -111,12 +111,51 @@ Accumulating 2 batches of 2 gives the same update as one batch of 4: the loss is
 
 ```bash
 python -m llama_finetune.tiny outputs/tiny-llama
-python -m llama_finetune.train --config configs/default.yaml --set model_name=outputs/tiny-llama max_steps=20
+python -m llama_finetune.train --config configs/default.yaml --set model_name=outputs/tiny-llama max_steps=20 output_dir=outputs/tiny-run
 ```
 
 The tiny model starts from random weights, so whatever it learns from 22 examples is meaningless. It only shows that the data, masking, LoRA and saving all work together.
 
-Merging the adapter into the model, generation and evaluation come next.
+## Merging
+
+```bash
+python -m llama_finetune.merge outputs/llama-3.2-1b-lora/adapter outputs/llama-3.2-1b-merged
+```
+
+This folds the LoRA update into the base weights and saves an ordinary model folder, with the tokenizer from the adapter (so the chat template and pad token are the ones it was trained with). Anything that loads Hugging Face models can use it without peft, and it's the starting point for converting to other formats, like GGUF for llama.cpp.
+
+The base model is read from the adapter's config, or `--base` if it has moved. It's always loaded in 16 or 32-bit for merging, even after QLoRA training: merging into 4-bit weights would round the update away. The output is bfloat16 by default (`--dtype` to change it), which is what Llama weights come in. A test checks that the merged model gives the same outputs as the base model with the adapter on top.
+
+## Generating and chatting
+
+```bash
+# one or more prompts; several are generated as one batch
+python -m llama_finetune.generate outputs/llama-3.2-1b-merged -p "Give me three tips for staying focused."
+
+# or the base model with the adapter on top, without merging
+python -m llama_finetune.generate meta-llama/Llama-3.2-1B-Instruct --adapter outputs/llama-3.2-1b-lora/adapter -p "..."
+
+# a chat in the terminal: /reset, /system TEXT, /exit
+python -m llama_finetune.chat outputs/llama-3.2-1b-merged --system "Answer in one short paragraph."
+```
+
+Prompts go through the same chat template as training, and generation stops at the end-of-turn token. `--temperature 0` is greedy decoding, which gives the same answer every time; with sampling, `--seed` makes it repeatable. The chat sends the whole conversation each turn and drops the oldest exchanges once it's longer than `--max-context` tokens, keeping the system prompt.
+
+From Python:
+
+```python
+from llama_finetune.generation import Generator, Settings
+
+gen = Generator.load("outputs/llama-3.2-1b-merged")
+gen.generate(
+    [[{"role": "user", "content": "What's a hash table?"}], [{"role": "user", "content": "And a heap?"}]],
+    Settings(max_new_tokens=200, temperature=0),
+)
+```
+
+All of this also runs on the tiny model from the section above (merge `outputs/tiny-run/adapter` after the 20-step run), which is a quick way to check the commands work. Its replies are random tokens, since it was never really trained.
+
+Evaluation, comparing the base and fine-tuned models, comes next.
 
 ## Development
 
