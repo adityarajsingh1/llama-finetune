@@ -15,10 +15,13 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from llama_finetune.data import IGNORE_INDEX, Row
+from llama_finetune.generation import Generator, Settings
+from llama_finetune.records import Example, Message, load_examples, split_examples
 
 
 @dataclass
@@ -99,3 +102,143 @@ def compare_loss(model: Any, rows: Sequence[Row], pad_token_id: int, batch_size:
         base = masked_loss(model, rows, pad_token_id, batch_size)
     tuned = masked_loss(model, rows, pad_token_id, batch_size)
     return LossComparison(base=base, tuned=tuned)
+
+
+# --- side-by-side answers ---------------------------------------------------------------------
+
+
+@dataclass
+class SideBySide:
+    source: str
+    prompt: list[Message]
+    reference: str
+    base: str
+    tuned: str
+
+
+def side_by_side(
+    gen: Generator, examples: Sequence[Example], settings: Settings | None = None
+) -> list[SideBySide]:
+    """The base and fine-tuned answers to each example's last question, next to the reference
+    answer from the data. The prompt is the conversation up to the example's final reply."""
+    prompts: list[list[Message]] = []
+    references = []
+    for ex in examples:
+        last = max(i for i, m in enumerate(ex.messages) if m["role"] == "assistant")
+        prompts.append(ex.messages[:last])
+        references.append(ex.messages[last]["content"])
+    with base_only(gen.model):
+        base = gen.generate(prompts, settings)
+    tuned = gen.generate(prompts, settings)
+    return [
+        SideBySide(ex.source, p, ref, b, t)
+        for ex, p, ref, b, t in zip(examples, prompts, references, base, tuned, strict=True)
+    ]
+
+
+# --- a whole run ------------------------------------------------------------------------------
+
+
+@dataclass
+class Report:
+    run: str
+    data: str
+    loss: LossComparison
+    answers: list[SideBySide]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run": self.run,
+            "data": self.data,
+            "base": {**asdict(self.loss.base), "perplexity": self.loss.base.perplexity},
+            "tuned": {**asdict(self.loss.tuned), "perplexity": self.loss.tuned.perplexity},
+            "loss_change": self.loss.change,
+            "answers": [asdict(a) for a in self.answers],
+        }
+
+    def markdown(self) -> str:
+        b, t = self.loss.base, self.loss.tuned
+        lines = [
+            f"# Evaluation of {self.run}",
+            "",
+            f"On {self.data}: {t.examples} examples, {t.tokens} answer tokens.",
+            "",
+            "| | loss | perplexity |",
+            "|---|---|---|",
+            f"| base model | {b.loss:.4f} | {b.perplexity:.2f} |",
+            f"| fine-tuned | {t.loss:.4f} | {t.perplexity:.2f} |",
+            "",
+            f"Loss change: {self.loss.change:+.1%}",
+        ]
+        for i, a in enumerate(self.answers, start=1):
+            question = a.prompt[-1]["content"] if a.prompt else ""
+            lines += [
+                "",
+                f"## {i}. {_one_line(question)}",
+                "",
+                f"*{a.source}*",
+                "",
+                "**Reference**",
+                "",
+                _quote(a.reference),
+                "",
+                "**Base model**",
+                "",
+                _quote(a.base),
+                "",
+                "**Fine-tuned**",
+                "",
+                _quote(a.tuned),
+            ]
+        return "\n".join(lines) + "\n"
+
+
+def _one_line(text: str, limit: int = 80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _quote(text: str) -> str:
+    return "\n".join(f"> {line}" if line else ">" for line in (text or "(empty)").splitlines())
+
+
+def evaluate_run(
+    output_dir: str | Path,
+    dataset: str | None = None,
+    samples: int = 5,
+    settings: Settings | None = None,
+    batch_size: int = 8,
+) -> Report:
+    """Evaluate a training run's adapter against its base model.
+
+    By default on the run's own eval split, rebuilt from its saved config: the same data and seed
+    give the same held-out examples the training run never saw. `dataset` evaluates on every
+    example of another JSONL file instead.
+    """
+    from peft import PeftModel
+
+    from llama_finetune.config import load_config
+    from llama_finetune.data import load_for_config, prepare
+    from llama_finetune.modeling import load_base_model, load_tokenizer
+
+    out = Path(output_dir)
+    config_file = out / "train_config.yaml"
+    if not config_file.exists():
+        raise FileNotFoundError(f"{out} has no train_config.yaml; is it a training output_dir?")
+    cfg = load_config(config_file)
+    if dataset:
+        examples = load_examples(dataset, cfg.system_prompt)
+        data = dataset
+    else:
+        all_examples = load_for_config(cfg)
+        _, examples = split_examples(all_examples, cfg.eval_count(len(all_examples)), seed=cfg.seed)
+        data = f"the held-out split of {cfg.dataset}"
+        if not examples:
+            raise ValueError("the run had no eval split (eval_size: 0); pass a dataset to evaluate on")
+
+    tokenizer = load_tokenizer(str(cfg.adapter_dir))
+    rows, _ = prepare(examples, tokenizer, cfg.max_length)
+    model = PeftModel.from_pretrained(load_base_model(cfg.model_name, cfg.load_in_4bit), str(cfg.adapter_dir))
+    loss = compare_loss(model, rows, tokenizer.pad_token_id, batch_size)
+    answers = side_by_side(Generator(model, tokenizer), examples[:samples], settings) if samples else []
+    return Report(run=str(out), data=data, loss=loss, answers=answers)
