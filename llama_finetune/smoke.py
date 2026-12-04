@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +37,10 @@ FALLBACK_DATA = [
     {"instruction": "How many legs does a spider have?", "output": "Eight."},
     {"instruction": "What comes after Monday?", "output": "Tuesday."},
 ]
+
+
+# looks at a command's output and says what's wrong with it, if anything
+Check = Callable[[str], str | None]
 
 
 class SmokeError(RuntimeError):
@@ -59,11 +63,6 @@ def _run(name: str, args: Sequence[str], stdin: str | None = None) -> str:
     return proc.stdout
 
 
-def _expect(path: Path, step: str) -> None:
-    if not path.exists():
-        raise SmokeError(f"{step} finished but didn't write {path}")
-
-
 def run_smoke(work: str | Path, steps: int = 20, log: bool = True) -> list[Step]:
     """Run the pipeline in `work` (which should be empty or not exist yet)."""
     work = Path(work)
@@ -76,17 +75,21 @@ def run_smoke(work: str | Path, steps: int = 20, log: bool = True) -> list[Step]
 
     done: list[Step] = []
 
-    def step(name: str, args: Sequence[str], stdin: str | None = None) -> str:
+    def step(name: str, args: Sequence[str], check: Check, stdin: str | None = None) -> None:
         if log:
             print(f"{name} ...", end=" ", flush=True)
         start = time.perf_counter()
-        out = _run(name, args, stdin)
+        problem = check(_run(name, args, stdin))
+        if problem:
+            raise SmokeError(f"{name}: {problem}")
         done.append(Step(name, round(time.perf_counter() - start, 1)))
         if log:
             print(f"ok ({done[-1].seconds}s)")
-        return out
 
-    step("build the tiny model", ["llama_finetune.tiny", str(model)])
+    def wrote(path: Path) -> Check:
+        return lambda _: None if path.exists() else f"finished but didn't write {path}"
+
+    step("build the tiny model", ["llama_finetune.tiny", str(model)], wrote(model / "config.json"))
     step(
         "train a LoRA adapter",
         [
@@ -107,34 +110,32 @@ def run_smoke(work: str | Path, steps: int = 20, log: bool = True) -> list[Step]
             "save_steps=1000",
             "gradient_checkpointing=false",
         ],
+        wrote(run / "adapter" / "adapter_model.safetensors"),
     )
-    _expect(run / "adapter" / "adapter_model.safetensors", "training")
-
     step(
         "evaluate against the base model",
         ["llama_finetune.evaluate", str(run), "--samples", "2", "--max-new-tokens", "8"],
+        wrote(run / "eval_report.md"),
     )
-    _expect(run / "eval_report.md", "evaluation")
-
     step(
-        "merge the adapter", ["llama_finetune.merge", str(run / "adapter"), str(merged), "--dtype", "float32"]
+        "merge the adapter",
+        ["llama_finetune.merge", str(run / "adapter"), str(merged), "--dtype", "float32"],
+        wrote(merged / "config.json"),
     )
-    _expect(merged / "config.json", "merging")
-
-    out = step(
+    # the model is random, so its reply can be anything, even empty (if the first token it picks
+    # is end-of-turn); the checks are only that each command loads the model and gets through
+    step(
         "generate from the merged model",
         ["llama_finetune.generate", str(merged), "-p", "Say hello.", "--max-new-tokens", "8", "--seed", "0"],
+        lambda out: None if out.endswith("\n") else f"expected a reply line, got {out!r}",
     )
-    if not out.strip():
-        raise SmokeError("generate printed nothing")
-
-    out = step(
+    step(
         "chat with the adapter",
         ["llama_finetune.chat", str(model), "--adapter", str(run / "adapter"), "--max-new-tokens", "8"],
+        # /reset only gets an answer if the loop got past the first message
+        lambda out: None if "(conversation cleared)" in out else f"unexpected transcript:\n{out}",
         stdin="Say hello.\n/reset\n/exit\n",
     )
-    if "bot>" not in out or "(conversation cleared)" not in out:
-        raise SmokeError(f"chat didn't answer as expected:\n{out}")
     return done
 
 

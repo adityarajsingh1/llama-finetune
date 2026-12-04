@@ -31,3 +31,9 @@ def test_the_fallback_data_is_valid(tmp_path):
     path = tmp_path / "data.jsonl"
     path.write_text("".join(__import__("json").dumps(r) + "\n" for r in smoke.FALLBACK_DATA))
     assert len(load_examples(path)) == len(smoke.FALLBACK_DATA)
+
+
+def test_a_step_that_exits_cleanly_but_writes_nothing_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(smoke, "_run", lambda name, args, stdin=None: "\n")
+    with pytest.raises(smoke.SmokeError, match="build the tiny model: finished but didn't write"):
+        smoke.run_smoke(tmp_path, log=False)
