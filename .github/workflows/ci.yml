@@ -31,3 +31,21 @@ jobs:
         run: mypy llama_finetune
       - name: Tests
         run: pytest -q
+
+  smoke:
+    # the whole pipeline from a regular (not editable) install, run outside the repo, the way
+    # someone who pip-installed the package would run it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install .
+      - name: Smoke test
+        working-directory: ${{ runner.temp }}
+        run: python -m llama_finetune.smoke

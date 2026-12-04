@@ -6,7 +6,7 @@ I wanted something smaller than the big training frameworks: a handful of files 
 
 ## Status
 
-Training, merging and generation work; evaluation doesn't exist yet. I haven't trained a real model with it, so there are no results here, and there won't be until I've run it myself on a GPU.
+Training, evaluation, merging and generation all work, and run end to end on a tiny model in CI. I haven't trained a real model with it, so there are no results here, and there won't be until I've run it myself on a GPU.
 
 Everything is driven by one config. It's a dataclass filled from a YAML file ([configs/default.yaml](configs/default.yaml)) plus `key=value` overrides, which checks types and values up front, so a typo like `lerning_rate` is an error instead of a silent default:
 
@@ -116,6 +116,15 @@ python -m llama_finetune.train --config configs/default.yaml --set model_name=ou
 
 The tiny model starts from random weights, so whatever it learns from 22 examples is meaningless. It only shows that the data, masking, LoRA and saving all work together.
 
+To check an install in one go, the smoke test builds the tiny model in a temporary folder and runs every command below on it, each in its own process: train, evaluate, merge, generate and chat.
+
+```bash
+python -m llama_finetune.smoke                      # about 30 seconds on a laptop CPU
+python -m llama_finetune.smoke --keep outputs/smoke # keep the files to look at
+```
+
+If it passes, the code works on your machine, and a problem with a real model is about memory or access to the weights. CI runs it from a regular `pip install .`, outside the repo.
+
 ## Merging
 
 ```bash
@@ -155,7 +164,29 @@ gen.generate(
 
 All of this also runs on the tiny model from the section above (merge `outputs/tiny-run/adapter` after the 20-step run), which is a quick way to check the commands work. Its replies are random tokens, since it was never really trained.
 
-Evaluation, comparing the base and fine-tuned models, comes next.
+## Evaluation
+
+```bash
+python -m llama_finetune.evaluate outputs/llama-3.2-1b-lora
+python -m llama_finetune.evaluate outputs/llama-3.2-1b-lora --data data/my-test-set.jsonl --samples 10
+```
+
+This compares the fine-tuned model with the base model it started from. By default it uses the run's held-out examples, rebuilt from the saved `train_config.yaml` with the same data and seed, so they're the ones the training never saw. `--data` evaluates on every example of another file instead.
+
+It reports two things:
+
+- **Loss and perplexity** on the answers, for both models. The loss is computed the same way as in training (same chat template, only the assistant's tokens count), and averaged over tokens rather than examples, so long answers count for what they are. The base model is the same weights with the adapter switched off, not a second copy in memory.
+- **Side-by-side answers** for the first few examples (`--samples`, default 5): the prompt, the reference answer, and what each model wrote, with greedy decoding so a rerun gives the same text.
+
+Everything goes in the run's folder: `eval.json` for scripts and `eval_report.md` to read. Here is the summary from the smoke test's 20-step run on the tiny model, just to show the format; the numbers mean nothing:
+
+```text
+1 example from the held-out split of data/sample.jsonl, 17 answer tokens
+  base model  loss 6.6138  perplexity 745.32
+  fine-tuned  loss 5.9683  perplexity 390.85  (-9.8%)
+```
+
+A lower loss on held-out examples says the model got closer to answers like yours. It doesn't say the answers are good, which is what the side-by-side section is for. With a small dataset the held-out split is only a few examples, so for a real comparison keep a separate test file and pass it with `--data`.
 
 ## Development
 
@@ -166,7 +197,7 @@ pre-commit install     # optional
 pytest
 ```
 
-CI runs ruff, mypy (strict) and the tests on every push and pull request. The tests train the tiny model on CPU, so they need no GPU, no downloads and no Hugging Face account.
+CI runs ruff, mypy (strict) and the tests on every push and pull request, plus the smoke test from a regular install. The tests train the tiny model on CPU, so they need no GPU, no downloads and no Hugging Face account.
 
 ## License
 
