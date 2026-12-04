@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from llama_finetune.evaluation import evaluate_run
+from llama_finetune.evaluation import evaluate_run, plural
 from llama_finetune.generation import Settings
 
 
@@ -39,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     (out / "eval_report.md").write_text(report.markdown(), encoding="utf-8")
 
     b, t = report.loss.base, report.loss.tuned
-    print(f"{t.examples} examples from {report.data}, {t.tokens} answer tokens")
+    print(f"{plural(t.examples, 'example')} from {report.data}, {plural(t.tokens, 'answer token')}")
     print(f"  base model  loss {b.loss:.4f}  perplexity {b.perplexity:.2f}")
     print(f"  fine-tuned  loss {t.loss:.4f}  perplexity {t.perplexity:.2f}  ({report.loss.change:+.1%})")
     print(f"side-by-side answers in {out / 'eval_report.md'}")

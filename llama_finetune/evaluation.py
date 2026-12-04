@@ -161,7 +161,7 @@ class Report:
         lines = [
             f"# Evaluation of {self.run}",
             "",
-            f"On {self.data}: {t.examples} examples, {t.tokens} answer tokens.",
+            f"On {self.data}: {plural(t.examples, 'example')}, {plural(t.tokens, 'answer token')}.",
             "",
             "| | loss | perplexity |",
             "|---|---|---|",
@@ -191,6 +191,10 @@ class Report:
                 _quote(a.tuned),
             ]
         return "\n".join(lines) + "\n"
+
+
+def plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
 def _one_line(text: str, limit: int = 80) -> str:
